@@ -4,6 +4,7 @@ import { runMigrations } from "./db/migrate.js";
 import { healthRoutes, setAppReady } from "./routes/health.routes.js";
 import { logsRoutes } from "./routes/logs.routes.js";
 import { logRepository } from "./repositories/log.repository.js";
+import { logService } from "./services/log.service.js";
 
 dotenv.config();
 
@@ -123,5 +124,21 @@ function setupRetentionAndPartitionWorker() {
     void runMaintenance();
   }, intervalMs);
 }
+
+const gracefulShutdown = async (signal: string) => {
+  console.log(`Received ${signal}. Flushing log buffer and shutting down...`);
+  try {
+    await logService.flush();
+    await fastify.close();
+    console.log("Graceful shutdown complete.");
+    process.exit(0);
+  } catch (err) {
+    console.error("Error during graceful shutdown:", err);
+    process.exit(1);
+  }
+};
+
+process.on("SIGTERM", () => void gracefulShutdown("SIGTERM"));
+process.on("SIGINT", () => void gracefulShutdown("SIGINT"));
 
 start();

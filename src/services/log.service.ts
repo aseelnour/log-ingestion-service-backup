@@ -17,11 +17,39 @@ export interface BatchProcessResult {
 }
 
 export class LogService {
+  private buffer: any[] = [];
+  private readonly BATCH_SIZE = 1000;
+  private readonly FLUSH_INTERVAL_MS = 50;
+  private timer: NodeJS.Timeout | null = null;
+
+  constructor() {
+    this.timer = setInterval(() => {
+      void this.flush();
+    }, this.FLUSH_INTERVAL_MS);
+  }
+
+  public async flush(): Promise<void> {
+    if (this.buffer.length === 0) return;
+
+    const logsToInsert = [...this.buffer];
+    this.buffer = [];
+
+    try {
+      await logRepository.insertBatch(logsToInsert);
+    } catch (err) {
+      console.error("Error flushing log buffer to database:", err);
+    }
+  }
+
   async processBatch(rawLogs: unknown[]): Promise<BatchProcessResult> {
     const { validLogs, rejected } = validateLogBatch(rawLogs);
 
     if (validLogs.length > 0) {
-      await logRepository.insertBatch(validLogs);
+      this.buffer.push(...validLogs);
+
+      if (this.buffer.length >= this.BATCH_SIZE) {
+        void this.flush();
+      }
     }
 
     return {
