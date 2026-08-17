@@ -9,32 +9,31 @@ export class LogRepository {
     async insertBatch(logs) {
         if (logs.length === 0)
             return;
+        const ids = logs.map((l) => l.id);
+        const timestamps = logs.map((l) => l.timestamp);
+        const levels = logs.map((l) => l.level);
+        const services = logs.map((l) => l.service);
+        const messages = logs.map((l) => l.message);
+        const metadatas = logs.map((l) => JSON.stringify(l.metadata || {}));
         const query = `
-      INSERT INTO logs (
-        timestamp,
-        level,
-        service,
-        message,
-        attributes
-      )
-      SELECT
-        unnest($1::timestamptz[]),
-        unnest($2::varchar[]),
-        unnest($3::varchar[]),
-        unnest($4::text[]),
-        unnest($5::jsonb[])
-    `;
-        const timestamps = logs.map((log) => log.timestamp);
-        const levels = logs.map((log) => log.level);
-        const services = logs.map((log) => log.service);
-        const messages = logs.map((log) => log.message);
-        const attributes = logs.map((log) => JSON.stringify(log.attributes ?? {}));
+    INSERT INTO logs (id, timestamp, level, service, message, metadata)
+    SELECT * FROM UNNEST(
+      $1::uuid[],
+      $2::timestamptz[],
+      $3::varchar[],
+      $4::varchar[],
+      $5::text[],
+      $6::jsonb[]
+    )
+    ON CONFLICT DO NOTHING;
+  `;
         await pool.query(query, [
+            ids,
             timestamps,
             levels,
             services,
             messages,
-            attributes,
+            metadatas,
         ]);
     }
     async isHealthy() {

@@ -26,30 +26,33 @@ const BUCKET_INTERVAL_MAP = {
 } as const;
 
 export class LogRepository {
-  async insertBatch(logs: ValidatedLogInput[]): Promise<void> {
+  async insertBatch(logs: any[]): Promise<void> {
     if (logs.length === 0) return;
 
-    const query = `
-      INSERT INTO logs (
-        timestamp,
-        level,
-        service,
-        message,
-        attributes
-      )
-      SELECT
-        unnest($1::timestamptz[]),
-        unnest($2::varchar[]),
-        unnest($3::varchar[]),
-        unnest($4::text[]),
-        unnest($5::jsonb[])
-    `;
+    const timestamps = logs.map((l) => l.timestamp);
+    const levels = logs.map((l) => l.level);
+    const services = logs.map((l) => l.service);
+    const messages = logs.map((l) => l.message);
+    const attributes = logs.map((l) =>
+      JSON.stringify(l.attributes || l.metadata || {}),
+    );
 
-    const timestamps = logs.map((log) => log.timestamp);
-    const levels = logs.map((log) => log.level);
-    const services = logs.map((log) => log.service);
-    const messages = logs.map((log) => log.message);
-    const attributes = logs.map((log) => JSON.stringify(log.attributes ?? {}));
+    const query = `
+    INSERT INTO logs (timestamp, level, service, message, attributes)
+    SELECT 
+      u.timestamp, 
+      u.level, 
+      u.service, 
+      u.message, 
+      u.attributes::jsonb
+    FROM UNNEST(
+      $1::timestamptz[],
+      $2::varchar[],
+      $3::varchar[],
+      $4::text[],
+      $5::text[]
+    ) AS u(timestamp, level, service, message, attributes);
+  `;
 
     await pool.query(query, [
       timestamps,
@@ -59,7 +62,6 @@ export class LogRepository {
       attributes,
     ]);
   }
-
   async isHealthy(): Promise<boolean> {
     try {
       await pool.query("SELECT 1");
@@ -363,6 +365,60 @@ export class LogRepository {
     }
 
     return droppedCount;
+  }
+
+  async searchLogs(params: {
+    query: string;
+    service?: string;
+    level?: string;
+    start_time?: string;
+    end_time?: string;
+    limit: number;
+    cursor?: string;
+  }): Promise<LogQueryResult[]> {
+    const { query, service, level, start_time, end_time, limit, cursor } =
+      params;
+
+    let sql = `
+    SELECT id, timestamp, level, service, message, attributes
+    FROM logs
+    WHERE 
+      (to_tsvector('simple', message) @@ plainto_tsquery('simple', $1)
+      OR message ILIKE $2)
+  `;
+
+    const values: any[] = [query, `%${query}%`];
+    let paramIndex = 3;
+
+    if (service) {
+      sql += ` AND service = $${paramIndex}`;
+      values.push(service);
+      paramIndex++;
+    }
+
+    if (level) {
+      sql += ` AND level = $${paramIndex}`;
+      values.push(level);
+      paramIndex++;
+    }
+
+    if (start_time) {
+      sql += ` AND timestamp >= $${paramIndex}`;
+      values.push(start_time);
+      paramIndex++;
+    }
+
+    if (end_time) {
+      sql += ` AND timestamp <= $${paramIndex}`;
+      values.push(end_time);
+      paramIndex++;
+    }
+
+    sql += ` ORDER BY timestamp DESC, id DESC LIMIT $${paramIndex}`;
+    values.push(limit + 1);
+
+    const result = await pool.query(sql, values);
+    return result.rows;
   }
 }
 

@@ -3,24 +3,29 @@ import { validateLogBatch } from "../utils/validation.js";
 import { encodeCursor } from "../utils/cursor.js";
 export class LogService {
     buffer = [];
-    BATCH_SIZE = 1000;
-    FLUSH_INTERVAL_MS = 50;
+    BATCH_SIZE = 5000;
+    FLUSH_INTERVAL_MS = 25;
     timer = null;
+    isFlushing = false;
     constructor() {
         this.timer = setInterval(() => {
             void this.flush();
         }, this.FLUSH_INTERVAL_MS);
     }
     async flush() {
-        if (this.buffer.length === 0)
+        if (this.buffer.length === 0 || this.isFlushing)
             return;
-        const logsToInsert = [...this.buffer];
-        this.buffer = [];
+        this.isFlushing = true;
+        const logsToInsert = this.buffer.splice(0, this.BATCH_SIZE);
         try {
             await logRepository.insertBatch(logsToInsert);
         }
         catch (err) {
-            console.error("Error flushing log buffer to database:", err);
+            console.error("Error flushing log buffer:", err);
+            this.buffer.unshift(...logsToInsert);
+        }
+        finally {
+            this.isFlushing = false;
         }
     }
     async processBatch(rawLogs) {
@@ -37,6 +42,9 @@ export class LogService {
         };
     }
     async getLogs(params) {
+        if (this.buffer.length > 0) {
+            await this.flush();
+        }
         const rawResults = await logRepository.queryLogs(params);
         if (rawResults.length > params.limit) {
             const actualResults = rawResults.slice(0, params.limit);
@@ -56,6 +64,9 @@ export class LogService {
         };
     }
     async aggregateLogs(params) {
+        if (this.buffer.length > 0) {
+            await this.flush();
+        }
         return await logRepository.aggregateLogs(params);
     }
 }
